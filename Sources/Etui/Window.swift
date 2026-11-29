@@ -8,15 +8,17 @@ enum Tile {
     private static let slop: CGFloat = 8
 
     static func stages(_ edge: Edge, screen: CGRect) -> [CGRect] {
-        if edge == .top || edge == .bottom {
-            let height = (screen.height / 2).rounded()
-            return [CGRect(x: screen.minX, y: edge == .top ? screen.maxY - height : screen.minY,
-                           width: screen.width, height: height)]
-        }
-        return [(1, 2), (2, 3), (1, 3), (1, 1)].map { numerator, denominator in
-            let width = (screen.width * numerator / denominator).rounded()
-            return CGRect(x: edge == .left ? screen.minX : screen.maxX - width,
-                          y: screen.minY, width: width, height: screen.height)
+        [(1, 2), (2, 3), (1, 3)].map { numerator, denominator in
+            switch edge {
+            case .left, .right:
+                let width = (screen.width * numerator / denominator).rounded()
+                return CGRect(x: edge == .left ? screen.minX : screen.maxX - width,
+                              y: screen.minY, width: width, height: screen.height)
+            case .top, .bottom:
+                let height = (screen.height * numerator / denominator).rounded()
+                return CGRect(x: screen.minX, y: edge == .top ? screen.maxY - height : screen.minY,
+                              width: screen.width, height: height)
+            }
         }
     }
 
@@ -30,12 +32,20 @@ enum Tile {
     }
 
     static func snap(_ edge: Edge) {
+        reframe { current, visible in next(edge, current: current, screen: visible) }
+    }
+
+    static func fill() {
+        reframe { _, visible in visible }
+    }
+
+    private static func reframe(_ target: (CGRect, CGRect) -> CGRect) {
         guard granted() else { return }
         guard let window = frontWindow(), let current = frame(window), let display = screen(covering: current) else {
             fputs("Etui: no tileable frontmost window\n", stderr)
             return
         }
-        apply(window, next(edge, current: current, screen: display.visibleFrame))
+        apply(window, target(current, display.visibleFrame))
     }
 
     static func neighbor(_ edge: Edge, of source: CGRect, among screens: [CGRect]) -> CGRect? {

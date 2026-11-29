@@ -693,31 +693,43 @@ private actor SleepBackend {
     }
 
     @Test func tilingStageCycle() throws {
-        let screen = CGRect(x: 0, y: 0, width: 1800, height: 900)
-        for edge in [Edge.left, .right] {
-            let stages = Tile.stages(edge, screen: screen)
-            #expect(stages.map(\.width) == [900, 1200, 600, 1800])
-            #expect(stages.allSatisfy { $0.height == 900 && (edge == .left ? $0.minX == 0 : $0.maxX == 1800) })
-            let first = try #require(stages.first)
-            #expect(Tile.next(edge, current: CGRect(x: 40, y: 40, width: 200, height: 200), screen: screen) == first)
-            for (index, stage) in stages.enumerated() {
-                #expect(Tile.next(edge, current: stage, screen: screen) == stages[(index + 1) % stages.count])
-            }
-        }
-    }
-
-    @Test func verticalHalves() {
         for screen in [CGRect(x: 0, y: 0, width: 1800, height: 900),
                        CGRect(x: -1440, y: 80, width: 1440, height: 2511)] {
-            let top = Tile.next(.top, current: .zero, screen: screen)
-            let bottom = Tile.next(.bottom, current: .zero, screen: screen)
-            #expect(top.width == screen.width && bottom.width == screen.width)
-            #expect(top.minX == screen.minX && bottom.minX == screen.minX)
-            #expect(top.maxY == screen.maxY && bottom.minY == screen.minY)
-            #expect(top.height == (screen.height / 2).rounded() && bottom.height == top.height)
-            #expect(abs(top.minY - bottom.maxY) <= 1)
-            #expect(Tile.next(.top, current: top, screen: screen) == top)
-            #expect(Tile.next(.bottom, current: bottom, screen: screen) == bottom)
+            for edge in [Edge.left, .right, .top, .bottom] {
+                let stages = Tile.stages(edge, screen: screen)
+                let fractions = [(1, 2), (2, 3), (1, 3)]
+                #expect(stages.count == 3)
+                if edge == .left || edge == .right {
+                    let expectedWidths = fractions.map { (screen.width * CGFloat($0.0) / CGFloat($0.1)).rounded() }
+                    #expect(stages.map(\.width) == expectedWidths)
+                    #expect(stages.allSatisfy {
+                        $0.height == screen.height && $0.minY == screen.minY
+                            && (edge == .left ? $0.minX == screen.minX : $0.maxX == screen.maxX)
+                    })
+                } else {
+                    let expectedHeights = fractions.map { (screen.height * CGFloat($0.0) / CGFloat($0.1)).rounded() }
+                    #expect(stages.map(\.height) == expectedHeights)
+                    #expect(stages.allSatisfy {
+                        $0.width == screen.width && $0.minX == screen.minX
+                            && (edge == .top ? $0.maxY == screen.maxY : $0.minY == screen.minY)
+                    })
+                }
+                let first = try #require(stages.first)
+                #expect(Tile.next(edge, current: CGRect(x: screen.minX + 40, y: screen.minY + 40, width: 200, height: 200), screen: screen) == first)
+                #expect(Tile.next(edge, current: screen, screen: screen) == first)
+                for (index, stage) in stages.enumerated() {
+                    #expect(Tile.next(edge, current: stage, screen: screen) == stages[(index + 1) % stages.count])
+                    let nudged = stage.offsetBy(dx: 4, dy: -4)
+                    #expect(Tile.next(edge, current: nudged, screen: screen) == stages[(index + 1) % stages.count])
+                }
+            }
+            let left = Tile.stages(.left, screen: screen)
+            let right = Tile.stages(.right, screen: screen)
+            let top = Tile.stages(.top, screen: screen)
+            let bottom = Tile.stages(.bottom, screen: screen)
+            #expect(abs(left[1].maxX - right[2].minX) <= 1)
+            #expect(abs(top[0].minY - bottom[0].maxY) <= 1)
+            #expect(abs(top[1].minY - bottom[2].maxY) <= 1)
         }
     }
 
