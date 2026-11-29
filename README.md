@@ -10,15 +10,18 @@ A macOS launcher, clipboard history, window tiler, translator, and screenshot to
 |---|---|
 | ⌘Space | Launcher |
 | ⌘⇧V | Clipboard history |
-| ⇧⌥; / ⇧⌥' | Tile window left / right; repeat to cycle 1/2, 2/3, 1/3, full |
-| ⇧⌘↑ / ⇧⌘↓ | Tile window to the top / bottom half |
-| ⇧⌥[ / ⇧⌥] | Move window to previous / next screen |
+| ⌃⌥← / ⌃⌥→ / ⌃⌥↑ / ⌃⌥↓ | Tile window left, right, top, or bottom. Repeat to cycle 1/2, 2/3, and 1/3 |
+| ⌃⌥↩ | Fill the current screen |
+| ⌃⌥⌘← / ⌃⌥⌘→ | Move window to the previous or next screen |
 | ⌥D / ⌥A | Translate selection / open empty translator |
 | ⌃⌘A | Capture an area or window |
 
-To test vertical tiling, run Etui with Accessibility access and focus a resizable window.
-Press ⇧⌘↑, then ⇧⌘↓. The window fills the top half, then the bottom half of its screen's available area.
-Repeat either shortcut. The window stays in that half. Test both portrait and landscape displays.
+To test window tiling, run Etui with Accessibility access and focus a resizable window.
+Press ⌃⌥←, ⌃⌥→, ⌃⌥↑, and ⌃⌥↓.
+Repeat one shortcut to cycle through 1/2, 2/3, and 1/3 of the available area on that screen.
+Press ⌃⌥↩ to fill the screen.
+If a second display is connected, press ⌃⌥⌘← or ⌃⌥⌘→ to move the window across displays.
+Test both portrait and landscape displays.
 
 Etui shows Beijing time (`HH:mm`) in the menu bar. Click the time to view active Surge requests by process. Search `clock` or `beijing` in the launcher to hide or show it. When hidden, Etui removes the menu bar item and stops Surge polling.
 
