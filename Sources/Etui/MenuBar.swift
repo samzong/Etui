@@ -2,7 +2,14 @@ import AppKit
 import Darwin
 
 enum MenuBarPolicy {
+    struct ClockRow: Equatable, Sendable {
+        var label: String
+        var time: String
+    }
+
     static let beijing = TimeZone(identifier: "Asia/Shanghai") ?? TimeZone(secondsFromGMT: 8 * 3600)!
+    static let menloPark = TimeZone(identifier: "America/Los_Angeles") ?? TimeZone(secondsFromGMT: -8 * 3600)!
+    static let popupClocks: [(city: String, timeZone: TimeZone)] = [("Beijing", beijing), ("Menlo Park", menloPark)]
     static let refreshInterval: TimeInterval = 5
     static let yellowThreshold = 500
     static let redThreshold = 800
@@ -15,15 +22,33 @@ enum MenuBarPolicy {
         return calendar.dateComponents(components, from: date)
     }
 
+    static func utcOffsetText(for timeZone: TimeZone, at date: Date) -> String {
+        let totalMinutes = timeZone.secondsFromGMT(for: date) / 60
+        let sign = totalMinutes < 0 ? "-" : "+"
+        let absMinutes = abs(totalMinutes)
+        return absMinutes % 60 == 0
+            ? "UTC\(sign)\(absMinutes / 60)"
+            : String(format: "UTC%@%d:%02d", sign, absMinutes / 60, absMinutes % 60)
+    }
+
     static func clockText(at date: Date, timeZone: TimeZone = beijing) -> String {
         let parts = components([.hour, .minute], at: date, in: timeZone)
         return String(format: "%02d:%02d", parts.hour ?? 0, parts.minute ?? 0)
     }
 
-    static func dateText(at date: Date, timeZone: TimeZone = beijing) -> String {
+    static func dateText(city: String = "Beijing", at date: Date, timeZone: TimeZone = beijing) -> String {
         let parts = components([.year, .month, .day, .weekday], at: date, in: timeZone)
         let weekday = parts.weekday.flatMap { weekdays.indices.contains($0) ? weekdays[$0] : nil } ?? ""
-        return String(format: "Beijing (UTC+8) · %04d-%02d-%02d %@", parts.year ?? 0, parts.month ?? 0, parts.day ?? 0, weekday)
+        return String(format: "%@ (%@) · %04d-%02d-%02d %@",
+                      city, utcOffsetText(for: timeZone, at: date),
+                      parts.year ?? 0, parts.month ?? 0, parts.day ?? 0, weekday)
+    }
+
+    static func clockRows(at date: Date) -> [ClockRow] {
+        popupClocks.map { city, timeZone in
+            ClockRow(label: dateText(city: city, at: date, timeZone: timeZone),
+                     time: clockText(at: date, timeZone: timeZone))
+        }
     }
 
     static func nextMinuteDelay(after date: Date) -> TimeInterval {
@@ -146,164 +171,6 @@ struct SurgeSource: Sendable {
     }
 }
 
-enum MenuBarPopupState: Equatable {
-    case loading
-    case ready(SurgeSnapshot)
-    case unavailable
-}
-
-@MainActor
-private func menuLabel(_ text: String = "", font: NSFont, color: NSColor, align: NSTextAlignment = .left) -> NSTextField {
-    let label = NSTextField(labelWithString: text)
-    label.font = font
-    label.textColor = color
-    label.alignment = align
-    label.lineBreakMode = .byTruncatingTail
-    return label
-}
-
-@MainActor
-private final class MenuBarContent: NSView {
-    static let width: CGFloat = 260
-    private static let pad: CGFloat = 12
-    private static let rowHeight: CGFloat = 24
-
-    private let dateLabel = menuLabel(font: .systemFont(ofSize: 12), color: .secondaryLabelColor)
-    private let summaryTitle = menuLabel("Surge Connections", font: .systemFont(ofSize: 13, weight: .medium), color: .labelColor)
-    private let summaryCount = menuLabel("—", font: .monospacedDigitSystemFont(ofSize: 15, weight: .semibold), color: .tertiaryLabelColor, align: .right)
-    private let separator = NSBox()
-    private let rows: [(root: NSView, name: NSTextField, count: NSTextField)] = (0 ..< MenuBarPolicy.maxProcessRows).map { _ in
-        let root = NSView(frame: .zero)
-        root.autoresizingMask = [.width, .minYMargin]
-        let name = menuLabel(font: .systemFont(ofSize: 13), color: .labelColor)
-        let count = menuLabel(font: .monospacedDigitSystemFont(ofSize: 13, weight: .regular), color: .secondaryLabelColor, align: .right)
-        root.addSubview(name)
-        root.addSubview(count)
-        return (root, name, count)
-    }
-
-    static func height(rowCount: Int) -> CGFloat {
-        pad * 2 + 61 + CGFloat(max(1, rowCount)) * rowHeight
-    }
-
-    convenience init() {
-        self.init(frame: NSRect(x: 0, y: 0, width: Self.width, height: Self.height(rowCount: 1)))
-        wantsLayer = true
-        addSubview(GlassPanel(frame: bounds))
-        [dateLabel, summaryTitle, separator].forEach { $0.autoresizingMask = [.width, .minYMargin] }
-        summaryCount.autoresizingMask = [.minXMargin, .minYMargin]
-        separator.boxType = .custom
-        separator.titlePosition = .noTitle
-        separator.borderWidth = 0
-        separator.fillColor = NSColor(name: nil) {
-            $0.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? NSColor(white: 1, alpha: 0.12) : NSColor(white: 0, alpha: 0.08)
-        }
-        [dateLabel, summaryTitle, summaryCount, separator].forEach(addSubview)
-        rows.forEach { addSubview($0.root) }
-        place(height: frame.height)
-    }
-
-    func render(dateText: String, state: MenuBarPopupState) -> CGFloat {
-        dateLabel.stringValue = dateText
-        let items: [(String, String, NSColor)]
-        switch state {
-        case .loading:
-            summaryCount.stringValue = "—"
-            summaryCount.textColor = .tertiaryLabelColor
-            items = [("Loading…", "", .tertiaryLabelColor)]
-        case .unavailable:
-            summaryCount.stringValue = "—"
-            summaryCount.textColor = .tertiaryLabelColor
-            items = [("Surge unavailable", "", .tertiaryLabelColor)]
-        case .ready(let snapshot):
-            summaryCount.stringValue = String(snapshot.total)
-            summaryCount.textColor = MenuBarPolicy.color(for: snapshot.total) ?? .labelColor
-            items = snapshot.processes.isEmpty
-                ? [("No active connections", "", .tertiaryLabelColor)]
-                : snapshot.processes.prefix(rows.count).map { ($0.name, String($0.count), .labelColor) }
-        }
-        for (index, row) in rows.enumerated() {
-            row.root.isHidden = index >= items.count
-            guard index < items.count else { continue }
-            row.name.stringValue = items[index].0
-            row.count.stringValue = items[index].1
-            row.name.textColor = items[index].2
-        }
-        return Self.height(rowCount: items.count)
-    }
-
-    func place(height: CGFloat) {
-        let inner = Self.width - Self.pad * 2
-        var y = height - Self.pad - 16
-        dateLabel.frame = NSRect(x: Self.pad, y: y, width: inner, height: 16)
-        y -= 30
-        summaryTitle.frame = NSRect(x: Self.pad, y: y + 3, width: inner - 64, height: 18)
-        summaryCount.frame = NSRect(x: Self.width - Self.pad - 64, y: y + 2, width: 64, height: 20)
-        y -= 9
-        separator.frame = NSRect(x: Self.pad, y: y, width: inner, height: 1)
-        y -= 6
-        for (index, row) in rows.enumerated() {
-            row.root.frame = NSRect(x: Self.pad, y: y - CGFloat(index + 1) * Self.rowHeight, width: inner, height: Self.rowHeight)
-            row.name.frame = NSRect(x: 0, y: 3, width: inner - 48, height: 18)
-            row.count.frame = NSRect(x: inner - 48, y: 3, width: 48, height: 18)
-        }
-    }
-}
-
-@MainActor
-final class MenuBarPanel: NSPanel, NSWindowDelegate {
-    private let content = MenuBarContent()
-    private(set) var renderedState: MenuBarPopupState = .loading
-    var onDismiss: ((Bool) -> Void)?
-
-    override var canBecomeKey: Bool { true }
-
-    init() {
-        super.init(contentRect: NSRect(x: 0, y: 0, width: MenuBarContent.width, height: MenuBarContent.height(rowCount: 1)),
-                   styleMask: [.borderless, .fullSizeContentView], backing: .buffered, defer: false)
-        delegate = self
-        configureFloatingPanel()
-        contentView = content
-    }
-
-    func render(dateText: String, state: MenuBarPopupState) -> CGFloat {
-        renderedState = state
-        return content.render(dateText: dateText, state: state)
-    }
-
-    func place(below anchor: NSRect?, height: CGFloat) {
-        let reference = anchor ?? NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: MenuBarContent.width, height: height)
-        let visible = (screenFor(point: NSPoint(x: reference.midX, y: reference.midY))?.visibleFrame ?? reference).insetBy(dx: 8, dy: 8)
-        let width = MenuBarContent.width
-        let x = anchor != nil ? min(max(reference.midX - width / 2, visible.minX), max(visible.minX, visible.maxX - width)) : max(visible.minX, visible.maxX - width)
-        let y = anchor != nil ? min(max(reference.minY - 6 - height, visible.minY), max(visible.minY, visible.maxY - height)) : max(visible.minY, visible.maxY - height)
-        setFrame(NSRect(x: x.rounded(), y: y.rounded(), width: width, height: height), display: true)
-        content.place(height: height)
-    }
-
-    func resizeKeepingTop(height: CGFloat) {
-        guard abs(frame.height - height) >= 0.5 else { return }
-        let visible = (screen?.visibleFrame ?? screenFor(point: NSPoint(x: frame.midX, y: frame.midY))?.visibleFrame ?? frame).insetBy(dx: 8, dy: 8)
-        let y = min(max(frame.maxY - height, visible.minY), max(visible.minY, visible.maxY - height))
-        setFrame(NSRect(x: frame.minX, y: y.rounded(), width: MenuBarContent.width, height: height), display: true)
-        content.place(height: height)
-    }
-
-    func windowDidResignKey(_: Notification) {
-        if isVisible { onDismiss?(true) }
-    }
-
-    override func keyDown(with event: NSEvent) {
-        if case .dismiss = keyAction(event) {
-            onDismiss?(false)
-            return
-        }
-        super.keyDown(with: event)
-    }
-
-    required init?(coder _: NSCoder) { nil }
-}
-
 @MainActor
 final class MenuBar: NSObject {
     static let enabledKey = "menuBarClock"
@@ -385,7 +252,7 @@ final class MenuBar: NSObject {
     func applySample(_ snapshot: SurgeSnapshot?) {
         popupState = snapshot.map(MenuBarPopupState.ready) ?? .unavailable
         guard panel.isVisible else { return }
-        panel.resizeKeepingTop(height: panel.render(dateText: MenuBarPolicy.dateText(at: now()), state: popupState))
+        panel.resizeKeepingTop(height: panel.render(clocks: MenuBarPolicy.clockRows(at: now()), state: popupState))
     }
 
     private func mountItem() {
@@ -411,7 +278,7 @@ final class MenuBar: NSObject {
         let current = now()
         item.button?.title = MenuBarPolicy.clockText(at: current)
         if panel.isVisible {
-            panel.resizeKeepingTop(height: panel.render(dateText: MenuBarPolicy.dateText(at: current), state: popupState))
+            panel.resizeKeepingTop(height: panel.render(clocks: MenuBarPolicy.clockRows(at: current), state: popupState))
         }
         let timer = Timer(timeInterval: MenuBarPolicy.nextMinuteDelay(after: current), repeats: false) { [weak self] _ in
             MainActor.assumeIsolated { self?.refreshClock() }
@@ -424,7 +291,7 @@ final class MenuBar: NSObject {
         guard started, enabled else { return }
         generation &+= 1
         popupState = .loading
-        panel.place(below: buttonScreenRect(), height: panel.render(dateText: MenuBarPolicy.dateText(at: now()), state: popupState))
+        panel.place(below: buttonScreenRect(), height: panel.render(clocks: MenuBarPolicy.clockRows(at: now()), state: popupState))
         NSApp?.activate(ignoringOtherApps: true)
         panel.orderFrontRegardless()
         panel.makeKeyAndOrderFront(nil)

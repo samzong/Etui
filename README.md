@@ -23,9 +23,9 @@ Press ⌃⌥↩ to fill the screen.
 If a second display is connected, press ⌃⌥⌘← or ⌃⌥⌘→ to move the window across displays.
 Test both portrait and landscape displays.
 
-Etui shows Beijing time (`HH:mm`) in the menu bar. Click the time to view active Surge requests by process. Search `clock` or `beijing` in the launcher to hide or show it. When hidden, Etui removes the menu bar item and stops Surge polling.
+Etui shows Beijing time (`HH:mm`) in the menu bar. Click the time to view full Beijing and Menlo Park times and active Surge requests by process. Search `clock` or `beijing` in the launcher to hide or show it. When hidden, Etui removes the menu bar item and stops Surge polling.
 
-To test the menu bar clock, run Etui and click the Beijing time in the menu bar. The popup opens with active Surge request counts. Press Escape to close the popup. Search `clock` in the launcher and press Return to hide or restore the menu bar item.
+To test the menu bar clock, run Etui and click the Beijing time in the menu bar. The popup opens with Beijing and Menlo Park times and active Surge request counts. Press Escape to close the popup. Search `clock` in the launcher and press Return to hide or restore the menu bar item.
 
 The launcher lists apps, Finder, and System Settings panes. Search matches exact, prefix, and word-prefix, then ranks by usage; launching learns the typed query as an alias. List bundle identifiers in `hidden.json` to hide entries.
 
