@@ -1428,10 +1428,23 @@ private func present(_ url: URL) -> Bool {
         _ = NSApplication.shared
         let firstDate = Date(timeIntervalSince1970: 1_795_771_500)
         let crossDayDate = Date(timeIntervalSince1970: 1_795_799_100)
+        let summerDate = Date(timeIntervalSince1970: 1_782_839_100)
         #expect(MenuBarPolicy.clockText(at: firstDate) == "17:25")
         #expect(MenuBarPolicy.dateText(at: firstDate) == "Beijing (UTC+8) · 2026-11-27 Fri")
         #expect(MenuBarPolicy.clockText(at: crossDayDate) == "01:05")
         #expect(MenuBarPolicy.dateText(at: crossDayDate) == "Beijing (UTC+8) · 2026-11-28 Sat")
+        #expect(MenuBarPolicy.clockRows(at: firstDate) == [
+            MenuBarPolicy.ClockRow(label: "Beijing (UTC+8) · 2026-11-27 Fri", time: "17:25"),
+            MenuBarPolicy.ClockRow(label: "Menlo Park (UTC-8) · 2026-11-27 Fri", time: "01:25"),
+        ])
+        #expect(MenuBarPolicy.clockRows(at: crossDayDate) == [
+            MenuBarPolicy.ClockRow(label: "Beijing (UTC+8) · 2026-11-28 Sat", time: "01:05"),
+            MenuBarPolicy.ClockRow(label: "Menlo Park (UTC-8) · 2026-11-27 Fri", time: "09:05"),
+        ])
+        #expect(MenuBarPolicy.clockRows(at: summerDate) == [
+            MenuBarPolicy.ClockRow(label: "Beijing (UTC+8) · 2026-07-01 Wed", time: "01:05"),
+            MenuBarPolicy.ClockRow(label: "Menlo Park (UTC-7) · 2026-06-30 Tue", time: "10:05"),
+        ])
 
         let suite = "me.samzong.etui.tests.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
@@ -1447,8 +1460,27 @@ private func present(_ url: URL) -> Bool {
 
         menuBar.togglePopup()
         #expect(menuBar.panel.isVisible)
+        #expect(menuBar.panel.renderedClocks == MenuBarPolicy.clockRows(at: firstDate))
         menuBar.applySample(snapshot)
         #expect(menuBar.panel.renderedState == .ready(snapshot))
+
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = MenuBarPolicy.menloPark
+        let widestDate = try #require(calendar.date(from: DateComponents(year: 2026, month: 12, day: 30, hour: 23, minute: 59)))
+        let widestClocks = MenuBarPolicy.clockRows(at: widestDate)
+        #expect(widestClocks.last == MenuBarPolicy.ClockRow(label: "Menlo Park (UTC-8) · 2026-12-30 Wed", time: "23:59"))
+        let layoutPanel = MenuBarPanel()
+        let layoutHeight = layoutPanel.render(clocks: widestClocks, state: .ready(snapshot))
+        layoutPanel.place(below: nil, height: layoutHeight)
+        for row in layoutPanel.content.clockRows {
+            #expect(!row.root.isHidden)
+            let labelCell = try #require(row.label.cell)
+            let timeCell = try #require(row.time.cell)
+            #expect(labelCell.cellSize.width <= row.label.frame.width)
+            #expect(timeCell.cellSize.width <= row.time.frame.width)
+            #expect(!row.label.frame.intersects(row.time.frame))
+            #expect(layoutPanel.content.bounds.contains(row.root.frame))
+        }
 
         let escape = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
                                                   context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53))
