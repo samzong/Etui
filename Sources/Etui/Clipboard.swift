@@ -80,14 +80,15 @@ final class Clipboard {
     private static let indexFile = "index.json"
     private static let blobDir = "blobs"
     private static let interval = 0.5
-    private static let copyKey: CGKeyCode = 0x08
-    private static let pasteKey: CGKeyCode = 0x09
+    static let selectAllKey: CGKeyCode = 0x00
+    static let copyKey: CGKeyCode = 0x08
+    static let pasteKey: CGKeyCode = 0x09
     private static let copyTries = 15
 
     private let dir: URL
     private var items: [Clip] = []
     private var seen = NSPasteboard.general.changeCount
-    private var suspended = false
+    private var suspendDepth = 0
 
     init(dir: URL) {
         self.dir = dir
@@ -109,7 +110,7 @@ final class Clipboard {
 
     private func poll() {
         let board = NSPasteboard.general
-        guard !suspended, board.changeCount != seen else { return }
+        guard suspendDepth == 0, board.changeCount != seen else { return }
         seen = board.changeCount
         if let (kind, data) = Self.payload(board) {
             record(kind: kind, data: data, now: Store.now())
@@ -146,12 +147,51 @@ final class Clipboard {
     }
 
     func suspend() {
-        suspended = true
+        suspendDepth += 1
     }
 
     func resume() {
-        suspended = false
-        seen = NSPasteboard.general.changeCount
+        if suspendDepth > 0 {
+            suspendDepth -= 1
+        }
+        if suspendDepth == 0 {
+            seen = NSPasteboard.general.changeCount
+        }
+    }
+
+    var isSuspended: Bool {
+        suspendDepth > 0
+    }
+
+    func withSuspended<T>(_ body: () async throws -> T) async rethrows -> T {
+        suspend()
+        defer { resume() }
+        return try await body()
+    }
+
+    func snapshotPasteboard(_ board: NSPasteboard = .general) -> [[String: Data]] {
+        (board.pasteboardItems ?? []).map { item in
+            var values: [String: Data] = [:]
+            for type in item.types {
+                if let data = item.data(forType: type) {
+                    values[type.rawValue] = data
+                }
+            }
+            return values
+        }
+    }
+
+    func restorePasteboard(_ items: [[String: Data]], to board: NSPasteboard = .general) {
+        board.clearContents()
+        guard !items.isEmpty else { return }
+        let restored = items.map { values -> NSPasteboardItem in
+            let item = NSPasteboardItem()
+            for (rawType, data) in values {
+                item.setData(data, forType: NSPasteboard.PasteboardType(rawValue: rawType))
+            }
+            return item
+        }
+        board.writeObjects(restored)
     }
 
     @discardableResult
@@ -177,7 +217,7 @@ final class Clipboard {
     }
 
     func capture(_ done: @escaping (String) -> Void) {
-        guard !suspended else { return }
+        guard suspendDepth == 0 else { return }
         guard Tile.granted() else { return done("") }
         suspend()
         let board = NSPasteboard.general
@@ -216,7 +256,7 @@ final class Clipboard {
         }
     }
 
-    private static func synthesize(_ key: CGKeyCode) {
+    static func synthesize(_ key: CGKeyCode) {
         guard let source = CGEventSource(stateID: .combinedSessionState) else { return }
         for down in [true, false] {
             let event = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: down)
@@ -254,6 +294,10 @@ final class Clipboard {
         }
         items = kept
         return true
+    }
+
+    static func isConcealed(_ board: NSPasteboard = .general) -> Bool {
+        Set((board.types ?? []).map(\.rawValue)).contains("org.nspasteboard.ConcealedType")
     }
 
     static func payload(_ board: NSPasteboard) -> (ClipKind, Data)? {

@@ -29,6 +29,7 @@ final class Launcher: NSPanel, NSApplicationDelegate, NSWindowDelegate, NSTextFi
     private let clipboard = Clipboard.load()
     private lazy var clips = ClipPanel(clipboard: clipboard)
     private lazy var translate = TransPanel(clipboard: clipboard)
+    private lazy var rewrite = RewriteController(clipboard: clipboard)
     private lazy var screenshot = Screenshot(clipboard: clipboard)
     private var catalog: [Entry] = []
     private var results: [Entry] = []
@@ -81,6 +82,7 @@ final class Launcher: NSPanel, NSApplicationDelegate, NSWindowDelegate, NSTextFi
         clipboard.start()
         externalDisplay.start()
         menuBar.start()
+        rewrite.start()
         awake = Launcher.keepAwake()
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown]) { [weak self] event in
             self?.handle(event) == false ? nil : event
@@ -139,6 +141,7 @@ final class Launcher: NSPanel, NSApplicationDelegate, NSWindowDelegate, NSTextFi
     func applicationWillTerminate(_: Notification) {
         externalDisplay.stop()
         menuBar.stop()
+        rewrite.stop()
         hotkeys.forEach { UnregisterEventHotKey($0) }
         if let handler {
             RemoveEventHandler(handler)
@@ -163,7 +166,8 @@ final class Launcher: NSPanel, NSApplicationDelegate, NSWindowDelegate, NSTextFi
     private func present() {
         let hidden = Store.hidden()
         catalog = Catalog.applyDisplayNames(Catalog.scan().filter { $0.kind == .quit || !hidden.contains($0.id as NSString) })
-            + [.awake(awake != nil), .closedLid(closedLid.state), .externalDisplay(externalDisplay.enabled), .menuBarClock(menuBar.enabled), .clean()]
+            + [.awake(awake != nil), .closedLid(closedLid.state), .externalDisplay(externalDisplay.enabled),
+               .menuBarClock(menuBar.enabled), .rewriteDot(rewrite.dotEnabled), .clean()]
         content.clear()
         shown = true
         refresh()
@@ -316,6 +320,8 @@ final class Launcher: NSPanel, NSApplicationDelegate, NSWindowDelegate, NSTextFi
             }
         case .menuBarClock:
             menuBar.set(!menuBar.enabled)
+        case .rewriteDot:
+            rewrite.setDotEnabled(!rewrite.dotEnabled)
         case .clean:
             Clean.run()
         case .target, .calculation:

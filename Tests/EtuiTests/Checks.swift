@@ -1541,3 +1541,345 @@ private func present(_ url: URL) -> Bool {
         #expect(SurgeSource(executable: "/usr/bin/false", timeout: 1).read() == nil)
     }
 }
+
+@Suite struct RewriteChecks {
+    private func makeRoot() throws -> URL {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("etui-rewrite-checks-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        return root
+    }
+
+    private func sent(_ request: URLRequest) throws -> [String: Any] {
+        let body = try #require(request.httpBody)
+        return try #require((try? JSONSerialization.jsonObject(with: body)) as? [String: Any])
+    }
+
+    @Test func rewriteConfigInheritsTranslateAndAppliesOverrides() throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let translateJSON = """
+        {
+          "base": "https://api.example.com/v1/",
+          "key": "sk-translate",
+          "model": "gpt-4o-mini",
+          "extra": { "reasoning_effort": "low" }
+        }
+        """
+        Store.write(root, TranslateConfig.file, Data(translateJSON.utf8))
+
+        let inherited = RewriteConfig.load(dir: root)
+        #expect(inherited.endpoint.absoluteString == "https://api.example.com/v1/chat/completions")
+        #expect(inherited.key == "sk-translate")
+        #expect(inherited.model == "gpt-4o-mini")
+        #expect(inherited.extra["reasoning_effort"] as? String == "low")
+
+        let overrideModelJSON = """
+        {
+          "model": "gpt-4o",
+          "temperature": 0.1,
+          "max_tokens": 512,
+          "extra": { "top_p": 0.9 }
+        }
+        """
+        Store.write(root, RewriteConfig.file, Data(overrideModelJSON.utf8))
+
+        let overridden = RewriteConfig.load(dir: root)
+        #expect(overridden.endpoint.absoluteString == "https://api.example.com/v1/chat/completions")
+        #expect(overridden.key == "sk-translate")
+        #expect(overridden.model == "gpt-4o")
+        #expect(overridden.extra["reasoning_effort"] as? String == "low")
+        #expect(overridden.extra["temperature"] as? Double == 0.1)
+        #expect(overridden.extra["max_tokens"] as? Int == 512)
+        #expect(overridden.extra["top_p"] as? Double == 0.9)
+
+        let localJSON = """
+        {
+          "base": "http://localhost:11434/v1",
+          "model": "qwen2.5"
+        }
+        """
+        Store.write(root, RewriteConfig.file, Data(localJSON.utf8))
+
+        let local = RewriteConfig.load(dir: root)
+        #expect(local.endpoint.absoluteString == "http://localhost:11434/v1/chat/completions")
+        #expect(local.key.isEmpty)
+        #expect(local.model == "qwen2.5")
+        #expect(local.extra.isEmpty)
+        #expect(!RewriteConfig.requiresKey(for: local.endpoint))
+        #expect(RewriteConfig.requiresKey(for: inherited.endpoint))
+    }
+
+    @Test func rewriteCommandsSeedLoadFilterAndResolve() throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        RewriteCommands.seedDefaults(base: root)
+        let dir = RewriteCommands.directory(base: root)
+        try "Custom fix prompt".write(to: dir.appendingPathComponent("fix.md"), atomically: true, encoding: .utf8)
+        try "Ignored note".write(to: dir.appendingPathComponent("_draft.md"), atomically: true, encoding: .utf8)
+        try "   \n ".write(to: dir.appendingPathComponent("empty.md"), atomically: true, encoding: .utf8)
+        try "Pirate voice".write(to: dir.appendingPathComponent("pirate.md"), atomically: true, encoding: .utf8)
+        RewriteCommands.seedDefaults(base: root)
+
+        let loaded = RewriteCommands.load(base: root)
+        #expect(loaded.contains(RewriteCommand(name: "fix", prompt: "Custom fix prompt")))
+        #expect(loaded.contains(RewriteCommand(name: "pirate", prompt: "Pirate voice")))
+        #expect(!loaded.contains { $0.name == "_draft" || $0.name == "empty" })
+
+        #expect(RewriteCommands.filter("/p", commands: loaded).map(\.name) == ["pirate", "polish"])
+        #expect(RewriteCommands.filter("/pirate ", commands: loaded).isEmpty)
+        #expect(RewriteCommands.filter("plain", commands: loaded).isEmpty)
+
+        #expect(RewriteCommands.resolve("/fix", commands: loaded) == "Custom fix prompt")
+        #expect(RewriteCommands.resolve("/pirate keep names", commands: loaded) == "Pirate voice\nkeep names")
+        #expect(RewriteCommands.resolve("/unknown text", commands: loaded) == "/unknown text")
+    }
+
+    @Test func rewriterBuildsRequestsAndHandlesMissingKey() async throws {
+        let remote = RewriteConfig(
+            endpoint: try #require(URL(string: "https://api.example.com/v1/chat/completions")),
+            key: "",
+            model: "gpt-4o",
+            extra: [:]
+        )
+        let missing = await Rewriter.run(instruction: "Fix it", text: "helo", config: remote, commands: []) { _ in
+            .done("should not run")
+        }
+        #expect(missing == .failed("Set \"key\" in translate.json or rewrite.json"))
+
+        let local = RewriteConfig(
+            endpoint: try #require(URL(string: "http://127.0.0.1:11434/v1/chat/completions")),
+            key: "",
+            model: "qwen2.5",
+            extra: ["temperature": 0.2]
+        )
+        let commands = [RewriteCommand(name: "fix", prompt: "Fix grammar.")]
+        let request = try #require(Rewriter.request(instruction: "/fix keep tone", text: "helo", config: local, commands: commands))
+        #expect(request.value(forHTTPHeaderField: "Authorization") == nil)
+        let payload = try sent(request)
+        #expect(payload["model"] as? String == "qwen2.5")
+        #expect(payload["temperature"] as? Double == 0.2)
+        let messages = try #require(payload["messages"] as? [[String: String]])
+        #expect(messages.count == 2)
+        #expect(messages[1]["content"] == "Instruction: Fix grammar.\nkeep tone\n\n<text>\nhelo\n</text>")
+    }
+
+    @Test func selectionCoordinatesRangeAndWriterStrategies() async throws {
+        let flipped = Selection.appKitRect(fromAX: CGRect(x: 2000, y: 100, width: 120, height: 20), primaryHeight: 1080)
+        #expect(flipped == CGRect(x: 2000, y: 960, width: 120, height: 20))
+
+        #expect(Selection.uniqueRange(of: "world", in: "hello world") == TextRange(location: 6, length: 5))
+        #expect(Selection.uniqueRange(of: "hi", in: "hi and hi") == nil)
+        #expect(Selection.uniqueRange(of: "missing", in: "hello") == nil)
+
+        #expect(SelectionProof.exactRange(TextRange(location: 0, length: 4)).capability(writable: true) == .directAX)
+        #expect(SelectionProof.exactRange(TextRange(location: 0, length: 4)).capability(writable: false) == .paste)
+        #expect(SelectionProof.unproven.capability(writable: true) == .manualOnly)
+
+        let directSnap = SelectionSnapshot(
+            element: nil, pid: 42, bundleID: "com.test.app", text: "helo",
+            range: TextRange(location: 0, length: 4), bounds: nil, isSecure: false, isWritable: true,
+            proof: .exactRange(TextRange(location: 0, length: 4)), capability: .directAX, fieldText: "helo"
+        )
+        let directWriter = SelectionWriter(
+            activate: { _ in },
+            validateAX: { $0 },
+            restoreAX: { _ in false },
+            validateClipboard: { _ in nil },
+            applyDirect: { _, _ in true },
+            applyPaste: { _, _ in false },
+            applySafeField: { _, _ in false }
+        )
+        #expect(await directWriter.apply("hello", to: directSnap) == .appliedDirect)
+
+        let fallbackPasteWriter = SelectionWriter(
+            activate: { _ in },
+            validateAX: { _ in nil },
+            restoreAX: { _ in true },
+            validateClipboard: { snap in
+                var copy = snap
+                copy.capability = .paste
+                return copy
+            },
+            applyDirect: { _, _ in false },
+            applyPaste: { _, _ in true },
+            applySafeField: { _, _ in false }
+        )
+        #expect(await fallbackPasteWriter.apply("hello", to: directSnap) == .appliedPaste)
+
+        let safeFieldWriter = SelectionWriter(
+            activate: { _ in },
+            validateAX: { _ in nil },
+            restoreAX: { _ in false },
+            validateClipboard: { _ in nil },
+            applyDirect: { _, _ in false },
+            applyPaste: { _, _ in false },
+            applySafeField: { _, _ in true }
+        )
+        #expect(await safeFieldWriter.apply("hello", to: directSnap) == .appliedPaste)
+
+        let manualWriter = SelectionWriter(
+            activate: { _ in },
+            validateAX: { _ in nil },
+            restoreAX: { _ in false },
+            validateClipboard: { _ in nil },
+            applyDirect: { _, _ in false },
+            applyPaste: { _, _ in false },
+            applySafeField: { _, _ in false }
+        )
+        #expect(await manualWriter.apply("hello", to: directSnap) == .needsManualApply)
+    }
+
+    @Test func fnKeyStateFiresOnlyForStandalonePress() {
+        var state = FnKeyState()
+        let pressFn = state.flagsChanged(.maskSecondaryFn)
+        #expect(!pressFn)
+        #expect(state.armed)
+        let releaseFn = state.flagsChanged([])
+        #expect(releaseFn)
+        #expect(!state.armed)
+
+        _ = state.flagsChanged(.maskSecondaryFn)
+        state.keyDown()
+        let afterKeyDown = state.flagsChanged([])
+        #expect(!afterKeyDown)
+
+        _ = state.flagsChanged(.maskSecondaryFn)
+        let withCmd = state.flagsChanged([.maskSecondaryFn, .maskCommand])
+        let releaseFnWhileCmd = state.flagsChanged(.maskCommand)
+        let releaseAll = state.flagsChanged([])
+        #expect(!withCmd)
+        #expect(!releaseFnWhileCmd)
+        #expect(!releaseAll)
+
+        let altFn = state.flagsChanged([.maskAlternate, .maskSecondaryFn])
+        let altOnly = state.flagsChanged(.maskAlternate)
+        #expect(!altFn)
+        #expect(!altOnly)
+    }
+
+    @Test func rewriteLayoutClampsOnSecondaryDisplay() {
+        let secondary = CGRect(x: 1920, y: -360, width: 2560, height: 1440)
+        let bounds = CGRect(x: 1922, y: 1060, width: 80, height: 20)
+        let dot = RewriteLayout.dotOrigin(near: bounds, visible: secondary)
+        #expect(dot.x >= secondary.minX + 4)
+        #expect(dot.y + RewriteLayout.dotSize <= secondary.maxY - 4)
+
+        let panelOrigin = RewriteLayout.panelOrigin(near: bounds, size: NSSize(width: RewriteLayout.width, height: RewriteLayout.barHeight), visible: secondary)
+        #expect(panelOrigin.x >= secondary.minX + 8)
+        #expect(panelOrigin.y + RewriteLayout.barHeight <= bounds.minY)
+    }
+
+    @MainActor @Test func clipboardNestedSuspendAndRewriteDotPreference() async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let clipboard = Clipboard(dir: root)
+        #expect(!clipboard.isSuspended)
+        await clipboard.withSuspended {
+            #expect(clipboard.isSuspended)
+            clipboard.suspend()
+            #expect(clipboard.isSuspended)
+            clipboard.resume()
+            #expect(clipboard.isSuspended)
+        }
+        #expect(!clipboard.isSuspended)
+
+        let suite = "etui-rewrite-dot-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let controller = RewriteController(clipboard: clipboard, defaults: defaults)
+        #expect(controller.dotEnabled)
+        controller.setDotEnabled(false)
+        #expect(!controller.dotEnabled)
+
+        let reloaded = RewriteController(clipboard: clipboard, defaults: defaults)
+        #expect(!reloaded.dotEnabled)
+
+        let history = History()
+        let entries = [Entry.rewriteDot(true)]
+        for query in ["rewrite", "dot", "mote", "gaixie"] {
+            #expect(Rank.query(query, apps: entries, history: history, now: 0).map(\.id) == ["internal.rewrite-dot"], "\(query)")
+        }
+    }
+
+    @MainActor @Test func rewritePanelRoutesErrorResultAndFollowUpWithoutOverlap() throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let clipboard = Clipboard(dir: root)
+        let panel = RewritePanel(clipboard: clipboard)
+        defer { panel.dismiss(hiding: false) }
+
+        panel.loadCommandsForTesting([
+            RewriteCommand(name: "fix", prompt: "Fix grammar."),
+            RewriteCommand(name: "formal", prompt: "Use formal tone."),
+        ])
+        panel.updateForInputText("/f")
+        #expect(panel.suggestionCount == 2)
+        #expect(!panel.isSendButtonHidden)
+
+        panel.showError("HTTP 500")
+        #expect(!panel.hasDisplayedResult)
+        #expect(panel.isApplyButtonHidden)
+        #expect(panel.visibleStatusText == "HTTP 500")
+
+        panel.showResult("Rewritten text.")
+        #expect(panel.hasDisplayedResult)
+        #expect(panel.isSendButtonHidden)
+        #expect(!panel.isApplyButtonHidden)
+        #expect(!panel.isCancelButtonHidden)
+        #expect(!panel.inputFieldFrame.intersects(panel.cancelButtonFrame))
+        #expect(!panel.cancelButtonFrame.intersects(panel.applyButtonFrame))
+
+        panel.updateForInputText("make it shorter")
+        #expect(!panel.isSendButtonHidden)
+        #expect(panel.isApplyButtonHidden)
+        #expect(panel.isCancelButtonHidden)
+        #expect(!panel.inputFieldFrame.intersects(panel.sendButtonFrame))
+
+        panel.updateForInputText("")
+        #expect(panel.isSendButtonHidden)
+        #expect(!panel.isApplyButtonHidden)
+        #expect(!panel.isCancelButtonHidden)
+
+        panel.cancelOperation(nil)
+        #expect(!panel.hasDisplayedResult)
+        #expect(!panel.isVisible)
+
+        panel.showError("HTTP 500")
+        #expect(!panel.isStatusLabelHidden)
+        panel.updateForInputText("/f")
+        #expect(panel.visibleStatusText.isEmpty)
+        #expect(panel.isStatusLabelHidden)
+        #expect(panel.suggestionCount == 2)
+
+        panel.showError("HTTP 503")
+        #expect(!panel.isStatusLabelHidden)
+        #expect(panel.suggestionCount == 2)
+        #expect(!panel.suggestionsFrame.intersects(panel.statusLabelFrame))
+    }
+
+    @MainActor @Test func selectionGuardsConcealedPasteboardSuspendedReentryAndFieldSplice() async throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        board.clearContents()
+        board.setString("secret", forType: .string)
+        #expect(!Clipboard.isConcealed(board))
+        board.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
+        #expect(Clipboard.isConcealed(board))
+
+        #expect(Selection.splicedField("hello world", range: TextRange(location: 6, length: 5), expected: "world", replacement: "Etui") == "hello Etui")
+        #expect(Selection.splicedField("hello world", range: TextRange(location: 6, length: 5), expected: "other", replacement: "Etui") == nil)
+
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let clipboard = Clipboard(dir: root)
+        clipboard.suspend()
+        defer { clipboard.resume() }
+        #expect(await Selection.readClipboard(clipboard: clipboard, skippingSelf: false) == nil)
+    }
+}

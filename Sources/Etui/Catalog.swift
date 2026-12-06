@@ -10,6 +10,7 @@ enum Kind: Equatable {
     case closedLid(ClosedLidState)
     case externalDisplay(Bool)
     case menuBarClock(Bool)
+    case rewriteDot(Bool)
     case clean
     case calculation(String)
 }
@@ -50,6 +51,12 @@ struct Entry {
               aliases: ["clock", "time", "timezone", "beijing", "menubar", "status", "surge", "connections", "slype",
                         "shijian", "shiqu", "beijingshijian", "lianjieshu", "caidanlan", "时间", "时区", "北京时间", "连接数", "菜单栏"],
               path: "", kind: .menuBarClock(on))
+    }
+
+    static func rewriteDot(_ on: Bool) -> Entry {
+        Entry(id: "internal.rewrite-dot", name: on ? "Hide Rewrite Dot on Selection" : "Show Rewrite Dot on Selection",
+              aliases: ["rewrite", "dot", "mote", "gaixie", "landian", "改写", "蓝点"],
+              path: "", kind: .rewriteDot(on))
     }
 
     static func clean() -> Entry {
