@@ -14,6 +14,8 @@ final class RewritePanel: NSPanel, NSWindowDelegate, NSTextFieldDelegate {
     private var selectedSuggestion = 0
     private var manualOnly = false
     private var ignoreResign = false
+    private(set) var isApplying = false
+    private var sessionGeneration: UInt64 = 0
     private var statusMessage = ""
     private var statusIsError = false
     var onDismiss: (() -> Void)?
@@ -49,11 +51,14 @@ final class RewritePanel: NSPanel, NSWindowDelegate, NSTextFieldDelegate {
     var isSendButtonHidden: Bool { content.sendButton.isHidden }
     var isApplyButtonHidden: Bool { content.applyButton.isHidden }
     var isCancelButtonHidden: Bool { content.cancelButton.isHidden }
+    var isStatusLabelHidden: Bool { content.statusLabel.isHidden }
     var visibleStatusText: String { content.statusLabel.stringValue }
     var inputFieldFrame: NSRect { content.inputField.frame }
     var sendButtonFrame: NSRect { content.sendButton.frame }
     var applyButtonFrame: NSRect { content.applyButton.frame }
     var cancelButtonFrame: NSRect { content.cancelButton.frame }
+    var suggestionsFrame: NSRect { content.suggestionsView.frame }
+    var statusLabelFrame: NSRect { content.statusLabel.frame }
     var suggestionCount: Int { suggestionRows.count }
 
     func loadCommandsForTesting(_ list: [RewriteCommand]) {
@@ -61,8 +66,10 @@ final class RewritePanel: NSPanel, NSWindowDelegate, NSTextFieldDelegate {
     }
 
     func present(for selection: SelectionSnapshot) {
+        sessionGeneration &+= 1
         task?.cancel()
         task = nil
+        isApplying = false
         snapshot = selection
         currentResult = nil
         manualOnly = false
@@ -99,8 +106,10 @@ final class RewritePanel: NSPanel, NSWindowDelegate, NSTextFieldDelegate {
     }
 
     func dismiss(hiding: Bool = true) {
+        sessionGeneration &+= 1
         task?.cancel()
         task = nil
+        isApplying = false
         clearSuggestions()
         snapshot = nil
         currentResult = nil
@@ -118,6 +127,10 @@ final class RewritePanel: NSPanel, NSWindowDelegate, NSTextFieldDelegate {
         dismiss(hiding: false)
     }
 
+    override func cancelOperation(_: Any?) {
+        dismiss()
+    }
+
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         guard isVisible, isKeyWindow,
               event.modifierFlags.intersection(.deviceIndependentFlagsMask).contains(.command),
@@ -132,6 +145,10 @@ final class RewritePanel: NSPanel, NSWindowDelegate, NSTextFieldDelegate {
     }
 
     func updateForInputText(_ text: String) {
+        if statusIsError {
+            statusMessage = ""
+            statusIsError = false
+        }
         if currentResult == nil {
             updateSuggestions(for: text)
         }
@@ -282,13 +299,19 @@ final class RewritePanel: NSPanel, NSWindowDelegate, NSTextFieldDelegate {
     }
 
     private func applyReplacement() {
-        guard let snapshot, let output = currentResult, !output.isEmpty else { return }
+        guard !isApplying, let snapshot, let output = currentResult, !output.isEmpty else { return }
+        sessionGeneration &+= 1
+        let expected = sessionGeneration
+        task?.cancel()
+        isApplying = true
         ignoreResign = true
         orderOut(nil)
-        Task { [weak self] in
+        task = Task { [weak self] in
             guard let self else { return }
             let writer = SelectionWriter.live(clipboard: clipboard)
             let outcome = await writer.apply(output, to: snapshot)
+            guard !Task.isCancelled, sessionGeneration == expected else { return }
+            isApplying = false
             switch outcome {
             case .appliedDirect, .appliedPaste:
                 ignoreResign = false

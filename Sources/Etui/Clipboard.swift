@@ -296,6 +296,10 @@ final class Clipboard {
         return true
     }
 
+    static func isConcealed(_ board: NSPasteboard = .general) -> Bool {
+        Set((board.types ?? []).map(\.rawValue)).contains("org.nspasteboard.ConcealedType")
+    }
+
     static func payload(_ board: NSPasteboard) -> (ClipKind, Data)? {
         let types = Set((board.types ?? []).map(\.rawValue))
         guard types.isDisjoint(with: ignoredTypes) else { return nil }

@@ -1845,5 +1845,41 @@ private func present(_ url: URL) -> Bool {
         #expect(panel.isSendButtonHidden)
         #expect(!panel.isApplyButtonHidden)
         #expect(!panel.isCancelButtonHidden)
+
+        panel.cancelOperation(nil)
+        #expect(!panel.hasDisplayedResult)
+        #expect(!panel.isVisible)
+
+        panel.showError("HTTP 500")
+        #expect(!panel.isStatusLabelHidden)
+        panel.updateForInputText("/f")
+        #expect(panel.visibleStatusText.isEmpty)
+        #expect(panel.isStatusLabelHidden)
+        #expect(panel.suggestionCount == 2)
+
+        panel.showError("HTTP 503")
+        #expect(!panel.isStatusLabelHidden)
+        #expect(panel.suggestionCount == 2)
+        #expect(!panel.suggestionsFrame.intersects(panel.statusLabelFrame))
+    }
+
+    @MainActor @Test func selectionGuardsConcealedPasteboardSuspendedReentryAndFieldSplice() async throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        board.clearContents()
+        board.setString("secret", forType: .string)
+        #expect(!Clipboard.isConcealed(board))
+        board.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
+        #expect(Clipboard.isConcealed(board))
+
+        #expect(Selection.splicedField("hello world", range: TextRange(location: 6, length: 5), expected: "world", replacement: "Etui") == "hello Etui")
+        #expect(Selection.splicedField("hello world", range: TextRange(location: 6, length: 5), expected: "other", replacement: "Etui") == nil)
+
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let clipboard = Clipboard(dir: root)
+        clipboard.suspend()
+        defer { clipboard.resume() }
+        #expect(await Selection.readClipboard(clipboard: clipboard, skippingSelf: false) == nil)
     }
 }

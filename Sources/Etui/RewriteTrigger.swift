@@ -230,6 +230,7 @@ final class RewriteController {
     private var keyDownMonitor: Any?
     private var appObserver: NSObjectProtocol?
     private var activeSnapshot: SelectionSnapshot?
+    private var readTask: Task<Void, Never>?
     private var started = false
     private(set) var dotEnabled: Bool
 
@@ -242,7 +243,7 @@ final class RewriteController {
             self?.scheduleRecheck()
         }
         dot.onClick = { [weak self] in
-            guard let self, let snapshot = activeSnapshot else { return }
+            guard let self, !panel.isApplying, readTask == nil, let snapshot = activeSnapshot else { return }
             hideDot()
             panel.present(for: snapshot)
         }
@@ -275,6 +276,8 @@ final class RewriteController {
 
     func stop() {
         started = false
+        readTask?.cancel()
+        readTask = nil
         fnMonitor?.stop()
         fnMonitor = nil
         removeSelectionMonitors()
@@ -340,7 +343,7 @@ final class RewriteController {
     }
 
     private func checkSelection() {
-        guard started, dotEnabled, !panel.isVisible, AXIsProcessTrusted() else { return }
+        guard started, dotEnabled, !panel.isVisible, !panel.isApplying, readTask == nil, AXIsProcessTrusted() else { return }
         guard let snapshot = Selection.readFocused(skippingSelf: true) else {
             hideDot()
             return
@@ -369,14 +372,9 @@ final class RewriteController {
     }
 
     private func triggerFromFn() {
+        guard !panel.isApplying, readTask == nil else { return }
         if panel.isVisible {
             panel.dismiss()
-            return
-        }
-        let frontPid = NSWorkspace.shared.frontmostApplication?.processIdentifier
-        if let snapshot = activeSnapshot, snapshot.pid == frontPid {
-            hideDot()
-            panel.present(for: snapshot)
             return
         }
         guard Tile.granted() else { return }
@@ -386,10 +384,12 @@ final class RewriteController {
             panel.present(for: snapshot)
             return
         }
-        Task { [weak self] in
-            guard let self, let snapshot = await Selection.readClipboard(clipboard: clipboard, skippingSelf: true) else {
-                return
-            }
+        readTask = Task { [weak self] in
+            defer { self?.readTask = nil }
+            guard let self,
+                  let snapshot = await Selection.readClipboard(clipboard: clipboard, skippingSelf: true),
+                  !Task.isCancelled, started, !panel.isVisible, !panel.isApplying
+            else { return }
             hideDot()
             panel.present(for: snapshot)
         }

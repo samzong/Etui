@@ -278,7 +278,7 @@ final class RewriteContent: NSView {
         }
 
         if hasSuggestions {
-            suggestionsView.frame = NSRect(x: 0, y: barHeight, width: width, height: suggestionsHeight)
+            suggestionsView.frame = NSRect(x: 0, y: barHeight + topHeight, width: width, height: suggestionsHeight)
             suggestionSeparator.frame = NSRect(x: pad, y: 6, width: inner, height: 1)
             for (index, row) in suggestionRows.enumerated() {
                 let rowY = 13 + CGFloat(suggestionRows.count - 1 - index) * RewriteLayout.suggestionRowHeight

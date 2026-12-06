@@ -18,22 +18,29 @@ extension Selection {
         }
     }
 
+    static func splicedField(_ field: String, range: TextRange, expected: String, replacement: String) -> String? {
+        let nsField = field as NSString
+        guard let nsRange = range.nsRange(in: nsField),
+              nsField.substring(with: nsRange) == expected
+        else { return nil }
+        return nsField.replacingCharacters(in: nsRange, with: replacement)
+    }
+
     static func writeDirect(_ replacement: String, to snapshot: SelectionSnapshot) -> Bool {
         guard let element = snapshot.element else { return false }
         if AXUIElementSetAttributeValue(element, kAXSelectedTextAttribute as CFString, replacement as CFTypeRef) == .success {
             return true
         }
-        guard let currentValue = axString(element, kAXValueAttribute) else { return false }
-        let nsCurrent = currentValue as NSString
-        guard let range = snapshot.range.nsRange(in: nsCurrent) else { return false }
-        let updated = nsCurrent.replacingCharacters(in: range, with: replacement)
+        guard let currentValue = axString(element, kAXValueAttribute),
+              let updated = splicedField(currentValue, range: snapshot.range, expected: snapshot.text, replacement: replacement)
+        else { return false }
         guard AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, updated as CFTypeRef) == .success else {
             return false
         }
         _ = axSetRange(
             element,
             kAXSelectedTextRangeAttribute,
-            CFRange(location: range.location + (replacement as NSString).length, length: 0)
+            CFRange(location: snapshot.range.location + (replacement as NSString).length, length: 0)
         )
         return true
     }
@@ -44,10 +51,15 @@ extension Selection {
         expected: SelectionSnapshot? = nil,
         skippingSelf: Bool = true
     ) async -> SelectionSnapshot? {
-        guard AXIsProcessTrusted() else { return nil }
+        guard AXIsProcessTrusted(), !clipboard.isSuspended else { return nil }
         if skippingSelf,
            NSWorkspace.shared.frontmostApplication?.processIdentifier == ProcessInfo.processInfo.processIdentifier
         {
+            return nil
+        }
+        let systemWide = AXUIElementCreateSystemWide()
+        let preFocused = axElement(systemWide, kAXFocusedUIElementAttribute)
+        if preFocused.map(axIsSecure) == true {
             return nil
         }
         return await clipboard.withSuspended {
@@ -65,18 +77,18 @@ extension Selection {
             }
             guard changed else { return nil }
             let copiedCount = board.changeCount
-            let text = board.string(forType: .string)
+            let concealed = Clipboard.isConcealed(board)
+            let text = concealed ? nil : board.string(forType: .string)
             if board.changeCount == copiedCount {
                 clipboard.restorePasteboard(saved, to: board)
             }
-            guard let text, !trim(text).isEmpty else { return nil }
+            guard !concealed, let text, !trim(text).isEmpty else { return nil }
             let front = NSWorkspace.shared.frontmostApplication
             let pid = front?.processIdentifier ?? 0
             if let expected, expected.pid != 0, pid != expected.pid {
                 return nil
             }
-            let systemWide = AXUIElementCreateSystemWide()
-            let focused = axElement(systemWide, kAXFocusedUIElementAttribute)
+            let focused = axElement(systemWide, kAXFocusedUIElementAttribute) ?? preFocused
             let isSecure = focused.map(axIsSecure) ?? false
             let fieldText = focused.flatMap { axString($0, kAXValueAttribute) }
             let exact = uniqueRange(of: text, in: fieldText)
@@ -122,7 +134,8 @@ extension Selection {
 
     @MainActor
     static func writePaste(_ replacement: String, to snapshot: SelectionSnapshot, clipboard: Clipboard) async -> Bool {
-        guard snapshot.capability != .manualOnly,
+        guard !clipboard.isSuspended,
+              snapshot.capability != .manualOnly,
               snapshot.pid != 0,
               NSWorkspace.shared.frontmostApplication?.processIdentifier == snapshot.pid
         else { return false }
@@ -143,11 +156,10 @@ extension Selection {
 
     @MainActor
     static func writeSafeField(_ replacement: String, to snapshot: SelectionSnapshot, clipboard: Clipboard) async -> Bool {
-        guard let fieldText = snapshot.fieldText,
-              case let .exactRange(range) = snapshot.proof
-        else { return false }
-        let nsField = fieldText as NSString
-        guard let nsRange = range.nsRange(in: nsField),
+        guard !clipboard.isSuspended,
+              let fieldText = snapshot.fieldText,
+              case let .exactRange(range) = snapshot.proof,
+              let updated = splicedField(fieldText, range: range, expected: snapshot.text, replacement: replacement),
               snapshot.pid != 0,
               NSWorkspace.shared.frontmostApplication?.processIdentifier == snapshot.pid
         else { return false }
@@ -169,7 +181,6 @@ extension Selection {
                 }
                 return false
             }
-            let updated = nsField.replacingCharacters(in: nsRange, with: replacement)
             board.clearContents()
             board.setString(updated, forType: .string)
             let owned = board.changeCount
