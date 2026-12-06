@@ -14,6 +14,7 @@ A macOS launcher, clipboard history, window tiler, translator, and screenshot to
 | ⌃⌥↩ | Fill the current screen |
 | ⌃⌥⌘← / ⌃⌥⌘→ | Move window to the previous or next screen |
 | ⌥D / ⌥A | Translate selection / open empty translator |
+| Fn (tap) | Rewrite selected text in place |
 | ⌃⌘A | Capture an area or window |
 
 To test window tiling, run Etui with Accessibility access and focus a resizable window.
@@ -58,6 +59,8 @@ Translation uses any OpenAI-compatible endpoint configured in `translate.json`:
 
 Only `key` is required; `base` and `model` default to DeepSeek. `extra` is merged into the request body, and a style's `model` and `extra` override the top-level ones.
 
+Inline rewrite lets you edit selected text in any app. Select text and click the floating accent dot, or tap `Fn` alone, to open the rewrite bar. Type an instruction or type `/` to pick a Markdown command from `~/Library/Application Support/Etui/rewrite/commands/`. Etui writes seven default commands (`translate`, `fix`, `polish`, `shorten`, `expand`, `formal`, and `casual`) on first launch and ignores filenames starting with `_`. Press Return to generate a preview, type another instruction to refine it, or press Return again to replace the selection in place. If the selection changed or cannot be written back automatically, Etui copies the result to the clipboard. Inline rewrite reuses `translate.json` by default. Add `rewrite.json` in `~/Library/Application Support/Etui/` to override `base`, `key`, `model`, `temperature`, `max_tokens`, or `extra`. Local `localhost` and `127.0.0.1` endpoints do not require `key`. Search `rewrite` or `dot` in the launcher to hide or show the selection dot. Set System Settings > Keyboard > Press 🌐 key to Do Nothing so tapping `Fn` does not trigger another system action.
+
 Pinyin (拼音 on a Chinese system) is a Chinese input method built on [librime](https://github.com/rime/librime) and [rime-ice](https://github.com/iDvel/rime-ice). It learns from your selections and uses English punctuation. Run `make install-ime`, then add Pinyin under System Settings > Keyboard > Input Sources > + > Chinese, Simplified. Press Shift to switch between Chinese and English in every app; 中 or 英 flashes at the cursor. Control-Delete removes a learned word; `make uninstall-ime` removes Pinyin.
 
-Data lives in `~/Library/Application Support/Etui`: `aliases.json`, `usage.json`, `hidden.json`, `translate.json`, `clipboard/`, and `rime/`, where the input method keeps learned words.
+Data lives in `~/Library/Application Support/Etui`: `aliases.json`, `usage.json`, `hidden.json`, `translate.json`, optional `rewrite.json`, `rewrite/commands/`, `clipboard/`, and `rime/`, where the input method keeps learned words.
