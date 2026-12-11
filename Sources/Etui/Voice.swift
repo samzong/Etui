@@ -108,15 +108,11 @@ final class VoiceController {
         case finishing
     }
 
-    private enum Pending {
-        case finish
-        case cancel
-    }
-
     private let clipboard: Clipboard
     private let indicator = VoiceIndicator()
     private var state = State.idle
-    private var pending: Pending?
+    private var finishQueued = false
+    private var epoch = 0
 
     init(clipboard: Clipboard) {
         self.clipboard = clipboard
@@ -127,18 +123,25 @@ final class VoiceController {
         return false
     }
 
+    var isStarting: Bool {
+        if case .starting = state { return true }
+        return false
+    }
+
     func begin() {
         guard isIdle else { return }
         state = .starting
-        pending = nil
+        finishQueued = false
+        epoch &+= 1
+        let mine = epoch
         let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier
-        Task { await start(pid: pid) }
+        Task { await start(pid: pid, epoch: mine) }
     }
 
     func finish() {
         switch state {
         case .starting:
-            pending = .finish
+            finishQueued = true
         case let .recording(session):
             state = .finishing
             Task { await complete(session) }
@@ -150,7 +153,10 @@ final class VoiceController {
     func cancel() {
         switch state {
         case .starting:
-            pending = .cancel
+            epoch &+= 1
+            finishQueued = false
+            state = .idle
+            indicator.hide()
         case let .recording(session):
             state = .idle
             indicator.hide()
@@ -164,14 +170,15 @@ final class VoiceController {
 
     private func abort(_ message: String) {
         indicator.flash(message)
-        pending = nil
+        finishQueued = false
         state = .idle
     }
 
-    private func start(pid: Int32?) async {
+    private func start(pid: Int32?, epoch: Int) async {
         switch AVAudioApplication.shared.recordPermission {
         case .undetermined:
             let granted = await AVAudioApplication.requestRecordPermission()
+            guard epoch == self.epoch else { return }
             return abort(granted ? "Microphone ready. Hold Fn to dictate." : "Turn on microphone access for Etui in System Settings")
         case .denied:
             return abort("Turn on microphone access for Etui in System Settings")
@@ -188,17 +195,22 @@ final class VoiceController {
             if let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
                 indicator.showStatus("Downloading speech model…")
                 try await request.downloadAndInstall()
+                guard epoch == self.epoch else { return }
                 indicator.hide()
-                pending = nil
+                finishQueued = false
                 state = .idle
                 return
             }
         } catch {
+            guard epoch == self.epoch else { return }
             return abort("Speech model download failed")
         }
+        guard epoch == self.epoch else { return }
         guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber]) else {
+            guard epoch == self.epoch else { return }
             return abort("Dictation is unavailable")
         }
+        guard epoch == self.epoch else { return }
         let analyzer = SpeechAnalyzer(modules: [transcriber])
         let (input, continuation) = AsyncStream<AnalyzerInput>.makeStream()
         let session = Session(analyzer: analyzer, continuation: continuation, pid: pid)
@@ -215,7 +227,13 @@ final class VoiceController {
             try await analyzer.start(inputSequence: input)
         } catch {
             session.stop()
+            guard epoch == self.epoch else { return }
             return abort("Dictation is unavailable")
+        }
+        guard epoch == self.epoch else {
+            session.stop()
+            await analyzer.cancelAndFinishNow()
+            return
         }
         let indicator = indicator
         indicator.showLive("")
@@ -237,19 +255,28 @@ final class VoiceController {
             return final + volatile
         }
         state = .recording(session)
-        let queued = pending
-        pending = nil
-        switch queued {
-        case .finish: finish()
-        case .cancel: cancel()
-        case nil: break
+        if finishQueued {
+            finishQueued = false
+            finish()
         }
     }
 
     private func complete(_ session: Session) async {
         session.stop()
-        try? await session.analyzer.finalizeAndFinishThroughEndOfInput()
+        let watchdog = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(5))
+            guard !Task.isCancelled else { return }
+            session.results?.cancel()
+            await session.analyzer.cancelAndFinishNow()
+        }
+        do {
+            try await session.analyzer.finalizeAndFinishThroughEndOfInput()
+        } catch {
+            session.results?.cancel()
+            await session.analyzer.cancelAndFinishNow()
+        }
         let raw = trim(await session.results?.value ?? "")
+        watchdog.cancel()
         guard !raw.isEmpty else {
             indicator.hide()
             state = .idle

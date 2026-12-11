@@ -416,6 +416,10 @@ final class RewriteController {
     private func handleFn(_ action: FnAction) {
         switch action {
         case .tap:
+            if voice.isStarting {
+                voice.cancel()
+                return
+            }
             triggerFromFn()
         case .holdBegan:
             guard started, voice.isIdle, !panel.isVisible, !panel.isApplying, readTask == nil, Tile.granted() else { return }
