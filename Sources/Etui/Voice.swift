@@ -7,16 +7,30 @@ private final class AudioPipe: @unchecked Sendable {
     private let format: AVAudioFormat
     private let ratio: Double
     private let continuation: AsyncStream<AnalyzerInput>.Continuation
+    private let level: @Sendable (Float) -> Void
 
-    init?(from source: AVAudioFormat, to format: AVAudioFormat, continuation: AsyncStream<AnalyzerInput>.Continuation) {
+    init?(
+        from source: AVAudioFormat,
+        to format: AVAudioFormat,
+        continuation: AsyncStream<AnalyzerInput>.Continuation,
+        level: @escaping @Sendable (Float) -> Void
+    ) {
         guard let converter = AVAudioConverter(from: source, to: format) else { return nil }
         self.converter = converter
         self.format = format
         ratio = format.sampleRate / source.sampleRate
         self.continuation = continuation
+        self.level = level
     }
 
     func push(_ buffer: AVAudioPCMBuffer) {
+        if let samples = buffer.floatChannelData?[0], buffer.frameLength > 0 {
+            var sum: Float = 0
+            for index in 0 ..< Int(buffer.frameLength) {
+                sum += samples[index] * samples[index]
+            }
+            level(min(1, (sum / Float(buffer.frameLength)).squareRoot() * 20))
+        }
         let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 16
         guard let converted = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: capacity) else { return }
         var supplied = false
@@ -32,6 +46,14 @@ private final class AudioPipe: @unchecked Sendable {
         }
         if error == nil, converted.frameLength > 0 {
             continuation.yield(AnalyzerInput(buffer: converted))
+        }
+    }
+}
+
+private func makeLevelForwarder(_ indicator: VoiceIndicator) -> @Sendable (Float) -> Void {
+    { value in
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated { indicator.setLevel(value) }
         }
     }
 }
@@ -216,7 +238,7 @@ final class VoiceController {
         let session = Session(analyzer: analyzer, continuation: continuation, pid: pid)
         let node = session.engine.inputNode
         let micFormat = node.outputFormat(forBus: 0)
-        guard let pipe = AudioPipe(from: micFormat, to: format, continuation: continuation) else {
+        guard let pipe = AudioPipe(from: micFormat, to: format, continuation: continuation, level: makeLevelForwarder(indicator)) else {
             continuation.finish()
             return abort("Dictation is unavailable")
         }
@@ -236,7 +258,7 @@ final class VoiceController {
             return
         }
         let indicator = indicator
-        indicator.showLive("")
+        indicator.showListening()
         session.results = Task { @MainActor in
             var final = ""
             var volatile = ""
@@ -249,7 +271,6 @@ final class VoiceController {
                     } else {
                         volatile = text
                     }
-                    indicator.showLive(final + volatile)
                 }
             } catch {}
             return final + volatile
@@ -282,7 +303,7 @@ final class VoiceController {
             state = .idle
             return
         }
-        indicator.showStatus("Cleaning up…")
+        indicator.showProcessing()
         var text = raw
         if case let .done(cleaned) = await VoiceCleanup.run(raw) {
             text = cleaned
