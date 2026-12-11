@@ -26,6 +26,8 @@
 	<true/>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>Etui reads your open Chrome tabs so you can search and switch to them.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Etui listens while you hold Fn to dictate text.</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 </dict>

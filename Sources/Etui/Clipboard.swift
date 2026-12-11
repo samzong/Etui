@@ -202,6 +202,21 @@ final class Clipboard {
         return board.changeCount
     }
 
+    func pasteRestoring(_ text: String) async {
+        await withSuspended {
+            let board = NSPasteboard.general
+            let saved = snapshotPasteboard(board)
+            board.clearContents()
+            board.setString(text, forType: .string)
+            let owned = board.changeCount
+            Self.synthesize(Self.pasteKey)
+            try? await Task.sleep(for: .milliseconds(200))
+            if board.changeCount == owned {
+                restorePasteboard(saved, to: board)
+            }
+        }
+    }
+
     func paste(_ change: Int?, into caller: NSRunningApplication?) {
         guard let change, let caller, caller.activate() else { return resume() }
         DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(150)) { [self] in
