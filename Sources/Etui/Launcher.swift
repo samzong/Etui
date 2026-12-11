@@ -29,7 +29,8 @@ final class Launcher: NSPanel, NSApplicationDelegate, NSWindowDelegate, NSTextFi
     private let clipboard = Clipboard.load()
     private lazy var clips = ClipPanel(clipboard: clipboard)
     private lazy var translate = TransPanel(clipboard: clipboard)
-    private lazy var rewrite = RewriteController(clipboard: clipboard)
+    private lazy var voice = VoiceController(clipboard: clipboard)
+    private lazy var rewrite = RewriteController(clipboard: clipboard, voice: voice)
     private lazy var screenshot = Screenshot(clipboard: clipboard)
     private var catalog: [Entry] = []
     private var results: [Entry] = []

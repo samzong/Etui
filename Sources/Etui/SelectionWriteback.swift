@@ -139,19 +139,8 @@ extension Selection {
               snapshot.pid != 0,
               NSWorkspace.shared.frontmostApplication?.processIdentifier == snapshot.pid
         else { return false }
-        return await clipboard.withSuspended {
-            let board = NSPasteboard.general
-            let saved = clipboard.snapshotPasteboard(board)
-            board.clearContents()
-            board.setString(replacement, forType: .string)
-            let owned = board.changeCount
-            Clipboard.synthesize(Clipboard.pasteKey)
-            try? await Task.sleep(for: .milliseconds(200))
-            if board.changeCount == owned {
-                clipboard.restorePasteboard(saved, to: board)
-            }
-            return true
-        }
+        await clipboard.pasteRestoring(replacement)
+        return true
     }
 
     @MainActor

@@ -1732,32 +1732,39 @@ private func present(_ url: URL) -> Bool {
         #expect(await manualWriter.apply("hello", to: directSnap) == .needsManualApply)
     }
 
-    @Test func fnKeyStateFiresOnlyForStandalonePress() {
-        var state = FnKeyState()
-        let pressFn = state.flagsChanged(.maskSecondaryFn)
-        #expect(!pressFn)
-        #expect(state.armed)
-        let releaseFn = state.flagsChanged([])
-        #expect(releaseFn)
-        #expect(!state.armed)
+    @Test func fnKeyStateDistinguishesTapAndHold() {
+        var tap = FnKeyState()
+        #expect(tap.flagsChanged(.maskSecondaryFn) == .armed)
+        #expect(tap.flagsChanged([]) == .tap)
+        #expect(tap.holdElapsed() == .none)
 
-        _ = state.flagsChanged(.maskSecondaryFn)
-        state.keyDown()
-        let afterKeyDown = state.flagsChanged([])
-        #expect(!afterKeyDown)
+        var hold = FnKeyState()
+        _ = hold.flagsChanged(.maskSecondaryFn)
+        #expect(hold.holdElapsed() == .holdBegan)
+        #expect(hold.flagsChanged([]) == .holdEnded)
 
-        _ = state.flagsChanged(.maskSecondaryFn)
-        let withCmd = state.flagsChanged([.maskSecondaryFn, .maskCommand])
-        let releaseFnWhileCmd = state.flagsChanged(.maskCommand)
-        let releaseAll = state.flagsChanged([])
-        #expect(!withCmd)
-        #expect(!releaseFnWhileCmd)
-        #expect(!releaseAll)
+        var typed = FnKeyState()
+        _ = typed.flagsChanged(.maskSecondaryFn)
+        _ = typed.holdElapsed()
+        #expect(typed.keyDown() == .holdCancelled)
+        #expect(typed.flagsChanged([]) == .none)
 
-        let altFn = state.flagsChanged([.maskAlternate, .maskSecondaryFn])
-        let altOnly = state.flagsChanged(.maskAlternate)
-        #expect(!altFn)
-        #expect(!altOnly)
+        var combo = FnKeyState()
+        _ = combo.flagsChanged(.maskSecondaryFn)
+        _ = combo.holdElapsed()
+        #expect(combo.flagsChanged([.maskSecondaryFn, .maskCommand]) == .holdCancelled)
+        #expect(combo.flagsChanged(.maskCommand) == .none)
+        #expect(combo.flagsChanged([]) == .none)
+
+        var key = FnKeyState()
+        _ = key.flagsChanged(.maskSecondaryFn)
+        #expect(key.keyDown() == .none)
+        #expect(key.flagsChanged([]) == .none)
+
+        var modifier = FnKeyState()
+        #expect(modifier.flagsChanged([.maskAlternate, .maskSecondaryFn]) == .none)
+        #expect(modifier.flagsChanged(.maskAlternate) == .none)
+        #expect(modifier.flagsChanged([]) == .none)
     }
 
     @Test func rewriteLayoutClampsOnSecondaryDisplay() {
@@ -1791,12 +1798,12 @@ private func present(_ url: URL) -> Bool {
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
 
-        let controller = RewriteController(clipboard: clipboard, defaults: defaults)
+        let controller = RewriteController(clipboard: clipboard, voice: VoiceController(clipboard: clipboard), defaults: defaults)
         #expect(controller.dotEnabled)
         controller.setDotEnabled(false)
         #expect(!controller.dotEnabled)
 
-        let reloaded = RewriteController(clipboard: clipboard, defaults: defaults)
+        let reloaded = RewriteController(clipboard: clipboard, voice: VoiceController(clipboard: clipboard), defaults: defaults)
         #expect(!reloaded.dotEnabled)
 
         let history = History()

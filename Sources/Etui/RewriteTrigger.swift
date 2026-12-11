@@ -1,47 +1,74 @@
 import AppKit
 
+enum FnAction: Equatable, Sendable {
+    case none
+    case armed
+    case tap
+    case holdBegan
+    case holdEnded
+    case holdCancelled
+}
+
 struct FnKeyState: Equatable, Sendable {
     private(set) var armed = false
+    private(set) var holding = false
 
-    mutating func flagsChanged(_ flags: CGEventFlags) -> Bool {
+    mutating func flagsChanged(_ flags: CGEventFlags) -> FnAction {
         let others: CGEventFlags = [.maskShift, .maskControl, .maskAlternate, .maskCommand]
         if !flags.isDisjoint(with: others) {
-            armed = false
-            return false
+            return reset()
         }
-        let hasFn = flags.contains(.maskSecondaryFn)
-        if hasFn {
+        if flags.contains(.maskSecondaryFn) {
+            guard !armed, !holding else { return .none }
             armed = true
-            return false
+            return .armed
+        }
+        if holding {
+            holding = false
+            return .holdEnded
         }
         if armed {
             armed = false
-            return true
+            return .tap
         }
-        return false
+        return .none
     }
 
-    mutating func keyDown() {
-        armed = false
+    mutating func keyDown() -> FnAction {
+        reset()
     }
 
-    mutating func reset() {
+    mutating func holdElapsed() -> FnAction {
+        guard armed else { return .none }
         armed = false
+        holding = true
+        return .holdBegan
+    }
+
+    @discardableResult
+    mutating func reset() -> FnAction {
+        let wasHolding = holding
+        armed = false
+        holding = false
+        return wasHolding ? .holdCancelled : .none
     }
 }
 
 private final class FnMonitor: @unchecked Sendable {
-    private let onTrigger: @Sendable () -> Void
+    static let holdDelay: TimeInterval = 0.3
+
+    private let onAction: @Sendable (FnAction) -> Void
     private var tap: CFMachPort?
     private var source: CFRunLoopSource?
     private var state = FnKeyState()
+    private var pressID = 0
 
     var isRunning: Bool {
         tap != nil
     }
 
-    init(onTrigger: @escaping @Sendable () -> Void) {
-        self.onTrigger = onTrigger
+    init(onAction: @escaping @Sendable (FnAction) -> Void) {
+        self.onAction = onAction
     }
 
     @discardableResult
@@ -81,21 +108,33 @@ private final class FnMonitor: @unchecked Sendable {
         }
         tap = nil
         source = nil
-        state.reset()
+        dispatch(state.reset())
+    }
+
+    private func dispatch(_ action: FnAction) {
+        guard action != .none, action != .armed else { return }
+        let fire = onAction
+        DispatchQueue.main.async { fire(action) }
     }
 
     private func handle(type: CGEventType, event: CGEvent) {
         dispatchPrecondition(condition: .onQueue(.main))
         switch type {
         case .flagsChanged:
-            if state.flagsChanged(event.flags) {
-                let fire = onTrigger
-                DispatchQueue.main.async { fire() }
+            let action = state.flagsChanged(event.flags)
+            if action == .armed {
+                pressID &+= 1
+                let expected = pressID
+                DispatchQueue.main.asyncAfter(deadline: .now() + Self.holdDelay) { [weak self] in
+                    guard let self, pressID == expected else { return }
+                    dispatch(state.holdElapsed())
+                }
             }
+            dispatch(action)
         case .keyDown:
-            state.keyDown()
+            dispatch(state.keyDown())
         case .tapDisabledByTimeout, .tapDisabledByUserInput:
-            state.reset()
+            dispatch(state.reset())
             if let tap {
                 CGEvent.tapEnable(tap: tap, enable: true)
             }
@@ -223,6 +262,7 @@ final class RewriteController {
     private let clipboard: Clipboard
     private let defaults: UserDefaults
     private let panel: RewritePanel
+    private let voice: VoiceController
     private let dot = SelectionDot()
     private var fnMonitor: FnMonitor?
     private var mouseMonitor: Any?
@@ -234,8 +274,9 @@ final class RewriteController {
     private var started = false
     private(set) var dotEnabled: Bool
 
-    init(clipboard: Clipboard, defaults: UserDefaults = .standard) {
+    init(clipboard: Clipboard, voice: VoiceController, defaults: UserDefaults = .standard) {
         self.clipboard = clipboard
+        self.voice = voice
         self.defaults = defaults
         dotEnabled = defaults.object(forKey: Self.dotEnabledKey) as? Bool ?? true
         panel = RewritePanel(clipboard: clipboard)
@@ -253,9 +294,9 @@ final class RewriteController {
         guard !started else { return }
         started = true
         RewriteCommands.seedDefaults()
-        fnMonitor = FnMonitor { [weak self] in
+        fnMonitor = FnMonitor { [weak self] action in
             Task { @MainActor [weak self] in
-                self?.triggerFromFn()
+                self?.handleFn(action)
             }
         }
         fnMonitor?.start()
@@ -278,6 +319,7 @@ final class RewriteController {
         started = false
         readTask?.cancel()
         readTask = nil
+        voice.cancel()
         fnMonitor?.stop()
         fnMonitor = nil
         removeSelectionMonitors()
@@ -371,8 +413,25 @@ final class RewriteController {
         }
     }
 
+    private func handleFn(_ action: FnAction) {
+        switch action {
+        case .tap:
+            triggerFromFn()
+        case .holdBegan:
+            guard started, voice.isIdle, !panel.isVisible, !panel.isApplying, readTask == nil, Tile.granted() else { return }
+            hideDot()
+            voice.begin()
+        case .holdEnded:
+            voice.finish()
+        case .holdCancelled:
+            voice.cancel()
+        case .none, .armed:
+            break
+        }
+    }
+
     private func triggerFromFn() {
-        guard !panel.isApplying, readTask == nil else { return }
+        guard voice.isIdle, !panel.isApplying, readTask == nil else { return }
         if panel.isVisible {
             panel.dismiss()
             return
