@@ -45,6 +45,7 @@ final class Launcher: NSPanel, NSApplicationDelegate, NSWindowDelegate, NSTextFi
     private let closedLid = ClosedLid()
     private let externalDisplay = ExternalDisplay()
     private let menuBar = MenuBar()
+    private let volumeKeys = VolumeKeys()
 
     private static let shortcuts: [(key: Int, modifiers: Int, label: String, run: @MainActor (Launcher) -> Void)] = [
         (kVK_Space, cmdKey, "Command+Space", { $0.toggle() }),
@@ -83,6 +84,7 @@ final class Launcher: NSPanel, NSApplicationDelegate, NSWindowDelegate, NSTextFi
         clipboard.start()
         externalDisplay.start()
         menuBar.start()
+        volumeKeys.start()
         rewrite.start()
         awake = Launcher.keepAwake()
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown]) { [weak self] event in
@@ -142,6 +144,7 @@ final class Launcher: NSPanel, NSApplicationDelegate, NSWindowDelegate, NSTextFi
     func applicationWillTerminate(_: Notification) {
         externalDisplay.stop()
         menuBar.stop()
+        volumeKeys.stop()
         rewrite.stop()
         hotkeys.forEach { UnregisterEventHotKey($0) }
         if let handler {
