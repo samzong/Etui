@@ -14,3 +14,13 @@
 - `make app` packages locally; `make install` replaces `/Applications/Etui.app`, opens it, and may register a login item, so use it only when installation is requested.
 - `make ime` packages `.local/dist/Pinyin.app` with prebuilt dictionaries; `make install-ime` replaces `~/Library/Input Methods/Pinyin.app` and registers it, and `make uninstall-ime` removes it. Verify input method changes by selecting it in a native text field, a browser, a terminal, and an Electron app; macOS requires adding it once under System Settings > Keyboard > Input Sources.
 - Keep scratch files and distribution artifacts under `.local/`; use `make dmg` for disk images.
+
+## Merge gate
+
+| Property | Local | CI |
+| --- | --- | --- |
+| The installer preserves a running bundle, waits for exit, starts the replacement once, and rejects an early exit. | `make check` | Release / build / Check |
+
+The installation test requires a macOS graphical session. It runs `Scripts/Install.swift` with temporary apps and a unique bundle identifier. It does not run `make install` or exercise login registration and desktop integrations. Review those changes separately.
+
+No required status checks were configured on 2026-12-17. Track coverage gaps and false failures in issues labeled `gate-miss` and `gate-false-block`.
