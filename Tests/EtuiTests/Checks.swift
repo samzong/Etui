@@ -49,6 +49,91 @@ private actor SleepBackend {
 }
 
 @Suite struct Checks {
+    @Test func installWaitsForExitAndStartsOnlyTheReplacement() throws {
+        let files = FileManager.default
+        let root = try makeRoot().resolvingSymlinksInPath()
+        let repo = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let id = "local.etui.install.\(UUID().uuidString)"
+        let target = root.appendingPathComponent("Etui.app")
+        let installed = target.appendingPathComponent("Contents/MacOS/Etui")
+        let events = root.appendingPathComponent("events")
+        let hold = root.appendingPathComponent("hold")
+        let earlyExit = root.appendingPathComponent("exit")
+
+        func instances() -> [NSRunningApplication] {
+            NSRunningApplication.runningApplications(withBundleIdentifier: id).filter {
+                $0.executableURL?.resolvingSymlinksInPath() == installed && kill($0.processIdentifier, 0) == 0
+            }
+        }
+        defer {
+            for app in instances() { app.forceTerminate() }
+            try? files.removeItem(at: root)
+        }
+
+        func run(_ tool: String, _ arguments: [String], expectFailure: Bool = false) throws -> Int32 {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/\(tool)")
+            process.arguments = arguments
+            process.environment = ProcessInfo.processInfo.environment.filter {
+                ["HOME", "USER", "TMPDIR", "PATH"].contains($0.key)
+            }
+            if expectFailure { process.standardError = FileHandle.nullDevice }
+            try process.run()
+            process.waitUntilExit()
+            try #require(process.terminationReason == .exit)
+            return process.terminationStatus
+        }
+
+        func build(_ name: String) throws -> URL {
+            let path = "\(name)/Etui.app"
+            try writeBundle(root, path, [
+                "CFBundleIdentifier": id, "CFBundleExecutable": "Etui", "CFBundlePackageType": "APPL", "LSUIElement": true,
+            ])
+            let bundle = root.appendingPathComponent(path)
+            let binary = bundle.appendingPathComponent("Contents/MacOS/Etui")
+            try files.createDirectory(at: binary.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let fixture = repo.appendingPathComponent("Tests/Install/Fixture.swift")
+            try #require(try run("swiftc", ["-D", name, fixture.path, "-o", binary.path]) == 0)
+            try #require(try run("codesign", ["-s", "-", bundle.path]) == 0)
+            return bundle
+        }
+
+        let first = try build("FIRST")
+        let second = try build("SECOND")
+        let installer = repo.appendingPathComponent("Scripts/Install.swift")
+        let stale = root.appendingPathComponent("Stale.swift")
+        let source = try String(contentsOf: installer, encoding: .utf8)
+        try (source + "\nextension NSRunningApplication { var isTerminated: Bool { false } }\n")
+            .write(to: stale, atomically: true, encoding: .utf8)
+
+        try Data().write(to: events)
+        try #require(try run("swift", [installer.path, first.path, target.path]) == 0)
+        let old = try #require(instances().first?.processIdentifier)
+        let original = try files.attributesOfItem(atPath: installed.path)[.systemFileNumber] as? NSNumber
+        try Data().write(to: hold)
+        try #require(try run("swift", [installer.path, second.path, target.path], expectFailure: true) != 0)
+        try #require(instances().map(\.processIdentifier) == [old])
+        let current = try files.attributesOfItem(atPath: installed.path)[.systemFileNumber] as? NSNumber
+        try #require(original != nil && current == original)
+        try #require(files.contentsEqual(atPath: target.path, andPath: first.path))
+        try files.removeItem(at: hold)
+
+        try #require(try run("swift", [stale.path, second.path, target.path]) == 0)
+        let new = try #require(instances().first?.processIdentifier)
+        try #require(instances().map(\.processIdentifier) == [new])
+        try #require(new != old && kill(old, 0) == -1 && errno == ESRCH)
+        try #require(files.contentsEqual(atPath: target.path, andPath: second.path))
+        let launches = try String(contentsOf: events, encoding: .utf8)
+        #expect(launches == "launch A \(old)\nrefused A \(old)\nquit A \(old)\nlaunch B \(new)\n")
+
+        try Data().write(to: earlyExit)
+        #expect(try run("swift", [installer.path, first.path, target.path], expectFailure: true) != 0)
+        let final = try String(contentsOf: events, encoding: .utf8)
+        #expect(final.hasPrefix(launches + "quit B \(new)\nlaunch A "))
+        #expect(final.split(separator: "\n").count == 6)
+    }
+
     @Test func calculatorEvaluatesCompleteBinaryExpressions() {
         let cases: [(String, String)] = [
             ("2+3*4", "14"),
