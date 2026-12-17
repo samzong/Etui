@@ -97,6 +97,12 @@ final class Launcher: NSPanel, NSApplicationDelegate, NSWindowDelegate, NSTextFi
                 fputs("Etui: login item register failed: \(error)\n", stderr)
             }
         }
+        if CommandLine.arguments.count >= 3, CommandLine.arguments[1] == "--install",
+           let launchID = UUID(uuidString: CommandLine.arguments[2]) {
+            DistributedNotificationCenter.default().postNotificationName(
+                .init("me.samzong.etui.ready"), object: launchID.uuidString, userInfo: nil, deliverImmediately: true
+            )
+        }
     }
 
     private static func keepAwake() -> NSObjectProtocol {

@@ -58,10 +58,7 @@ dmg: app ## Package .local/dist/Etui-<version>.dmg
 	@printf '$(GREEN)  ✓ %s$(RESET)\n' "$(DMG)"
 
 install: app ## Replace /Applications/Etui.app and launch it
-	-pkill -f "$(TARGET)/Contents/MacOS/Etui"
-	rm -rf "$(TARGET)"
-	cp -R "$(APP)" "$(TARGET)"
-	env -i HOME="$$HOME" USER="$$USER" LOGNAME="$${LOGNAME:-$$USER}" SHELL="$${SHELL:-/bin/zsh}" TMPDIR="$${TMPDIR:-/tmp}" $${SSH_AUTH_SOCK:+SSH_AUTH_SOCK="$$SSH_AUTH_SOCK"} PATH="/usr/bin:/bin:/usr/sbin:/sbin" open "$(TARGET)"
+	env -i HOME="$$HOME" USER="$$USER" LOGNAME="$${LOGNAME:-$$USER}" SHELL="$${SHELL:-/bin/zsh}" TMPDIR="$${TMPDIR:-/tmp}" $${SSH_AUTH_SOCK:+SSH_AUTH_SOCK="$$SSH_AUTH_SOCK"} PATH="/usr/bin:/bin:/usr/sbin:/sbin" swift Scripts/Install.swift "$(APP)" "$(TARGET)"
 
 uninstall: ## Quit and remove /Applications/Etui.app
 	-pkill -f "$(TARGET)/Contents/MacOS/Etui"
