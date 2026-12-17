@@ -20,9 +20,13 @@ guard let id = Bundle(url: source)?.bundleIdentifier, target.pathExtension == "a
     fail("Invalid application path.")
 }
 
+func hasExited(_ pid: pid_t) -> Bool {
+    pid > 0 && kill(pid, 0) == -1 && errno == ESRCH
+}
+
 @MainActor func instances() -> [NSRunningApplication] {
     NSRunningApplication.runningApplications(withBundleIdentifier: id).filter {
-        !$0.isTerminated && $0.executableURL?.lastPathComponent == "Etui"
+        $0.executableURL?.lastPathComponent == "Etui" && !hasExited($0.processIdentifier)
     }
 }
 
@@ -38,8 +42,9 @@ let previous = instances()
 guard previous.allSatisfy({ $0.executableURL?.resolvingSymlinksInPath() == executable }) else {
     fail("Another copy of Etui is running. Quit it and run make install again.")
 }
+let previousPIDs = previous.map(\.processIdentifier)
 for app in previous { app.terminate() }
-await waitUntil({ previous.allSatisfy(\.isTerminated) }, failure: "Etui did not quit. Installation stopped.")
+await waitUntil({ previousPIDs.allSatisfy(hasExited) }, failure: "Etui did not quit. Installation stopped.")
 
 do {
     let files = FileManager.default
@@ -50,7 +55,7 @@ do {
     configuration.arguments = ["--install", launchID]
     configuration.promptsUserIfNeeded = false
     let app: NSRunningApplication = try await NSWorkspace.shared.openApplication(at: target, configuration: configuration)
-    await waitUntil({ ready || app.isTerminated }, failure: "Etui did not finish launching.")
+    await waitUntil({ ready || hasExited(app.processIdentifier) }, failure: "Etui did not finish launching.")
     guard ready, !app.isTerminated,
           app.executableURL?.resolvingSymlinksInPath() == executable, instances() == [app] else {
         fail("The installed copy of Etui did not start as the only instance.")
